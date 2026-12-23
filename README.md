@@ -1,6 +1,6 @@
 # RISH Site Rename
 
-Версия 1.0.0
+Версия 1.0.1
 
 Мод для [RISH](https://github.com/Delo-Design/rish) 2.x: переименование сайта **Joomla** прямо из меню управления сайтом.
 
@@ -12,7 +12,7 @@
 
 - переименовывает каталог сайта `/var/www/<пользователь>/www/<старое_имя>` → `<новое_имя>`;
 - обновляет vhost Apache `/etc/httpd/conf.d/<имя>.conf` и `/etc/httpd/conf.d/<имя>-ssl.conf`: `ServerName`, `ServerAlias`, `DocumentRoot`, пути логов, имена файлов конфигов;
-- выпускает новый самоподписанный SSL-сертификат на новое имя (`/etc/pki/tls/certs/<новое_имя>.crt`, `/etc/pki/tls/private/<новое_имя>.key`) и прописывает его в SSL-vhost;
+- выпускает новый самоподписанный SSL-сертификат на новое имя (`/etc/pki/tls/certs/<новое_имя>.crt`, `/etc/pki/tls/private/<новое_имя>.key`) и прописывает его в SSL-vhost, если у сайта уже есть SSL-конфигурация;
   (старые файлы сертификата и ключа не удаляются)
 - обновляет пути `log_path` и `tmp_path` в `configuration.php` Joomla;
 - очищает кэш Joomla (`cache/`);
@@ -30,9 +30,35 @@
 ## Требования
 
 - RISH 2.x (`/root/rish/scripts/site_manager.sh`).
+- Сайт Joomla с `configuration.php` в каталоге сайта.
 - Apache httpd с конфигами сайтов в `/etc/httpd/conf.d/<имя>.conf` и (при наличии SSL) `<имя>-ssl.conf`.
 - `python3` (используется самим RISH), `openssl`.
 - Запуск от **root**.
+
+### SSL
+
+Скрипт не создаёт SSL-конфигурацию с нуля. Если нужен HTTPS после переименования, SSL должен быть настроен заранее:
+
+1. `F2 → Управление сайтом → SSL-сертификаты`.
+2. Создать сертификат (например, «Создать самоподписанный сертификат для всех алиасов»).
+3. Затем запускать переименование.
+
+Если SSL-vhost найден, скрипт создаёт новый самоподписанный сертификат на новое имя и прописывает его в SSL-vhost. Если SSL-vhost нет — переименовывается только HTTP-vhost, HTTPS не настраивается.
+
+Ограничения:
+
+- Если раньше использовался не самоподписанный сертификат (Let's Encrypt/Certbot или Selectel), после переименования будет создан новый самоподписанный; настройки Certbot/Selectel для старого домена автоматически не переносятся.
+- Новый сертификат покрывает только `новое_имя` и `www.новое_имя`. Дополнительные `ServerAlias` в него не входят (скрипт предупреждает о них на экране проверки).
+
+## Проверки перед запуском
+
+Перед любыми изменениями скрипт показывает экран-сводку и просит подтверждение:
+
+- **Что будет сделано** — переименование папки, обновление vhost, новый сертификат (если есть SSL-vhost), пути в `configuration.php`, очистка кэша, проверка и перезагрузка Apache.
+- **Что должно уже быть** — статусы проверок: root, наличие `python3`/`openssl`/`httpd`, RISH, `configuration.php`, vhost Apache, SSL-vhost, свободное новое имя, дополнительные алиасы.
+- **Что не изменяется** — база данных, ссылки в контенте, `hosts`/DNS на компьютере пользователя.
+
+Если обязательное условие не выполнено (нет `configuration.php`, vhost или новое имя занято), скрипт завершается без изменений. Если SSL-vhost отсутствует — выводит предупреждение и продолжает только с HTTP после подтверждения.
 
 ## Установка
 
@@ -42,7 +68,7 @@
 
 ```
 workdir=$(mktemp -d) &&
-curl -fsSL https://github.com/artimiti/rish-site-rename/archive/refs/tags/v1.0.0.tar.gz -o "$workdir/rsr.tar.gz" &&
+curl -fsSL https://github.com/artimiti/rish-site-rename/archive/refs/tags/v1.0.1.tar.gz -o "$workdir/rsr.tar.gz" &&
 tar -xzf "$workdir/rsr.tar.gz" --strip-components=1 -C "$workdir" &&
 bash "$workdir/install.sh"
 ```
@@ -52,7 +78,7 @@ bash "$workdir/install.sh"
 ### B. Через Git
 
 ```
-git clone --depth 1 --branch v1.0.0 https://github.com/artimiti/rish-site-rename.git
+git clone --depth 1 --branch v1.0.1 https://github.com/artimiti/rish-site-rename.git
 cd rish-site-rename
 bash install.sh
 ```
@@ -73,7 +99,8 @@ bash install.sh
 1. В Midnight Commander откройте сайт и встаньте на его папку в `/var/www/<пользователь>/www`.
 2. Нажмите `F2` → **Управление сайтом**.
 3. Выберите **Переименовать сайт** (последний пункт перед «Назад»).
-4. Введите новое имя/домен (например, `example-new.test`) и подтвердите.
+4. Введите новое имя/домен (например, `example-new.test`).
+5. Проверьте экран-сводку и подтвердите переименование.
 
 После успешного переименования скрипт выводит новый URL. Обновите запись домена на своём ПК (`hosts` или локальный DNS) на новый адрес.
 

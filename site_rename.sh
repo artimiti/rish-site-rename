@@ -65,19 +65,17 @@ is_site_name "$OLD_NAME" || fail "некорректное имя сайта: ${
 OLD_DIR="${WWW_DIR}/${OLD_NAME}"
 [[ -d "$OLD_DIR" && ! -L "$OLD_DIR" ]] || fail "папка сайта ${OLD_DIR} не найдена."
 
-if [[ ! -f "${OLD_DIR}/configuration.php" ]]; then
-  fail "в ${OLD_DIR} нет configuration.php. Мод поддерживает только сайты Joomla."
-fi
+JOOMLA_OK=0
+[[ -f "${OLD_DIR}/configuration.php" ]] && JOOMLA_OK=1
 
 OLD_CONF="${CONF_DIR}/${OLD_NAME}.conf"
 OLD_SSL_CONF="${CONF_DIR}/${OLD_NAME}-ssl.conf"
-[[ -f "$OLD_CONF" ]] || fail "не найден конфиг Apache ${OLD_CONF}."
+VHOST_OK=0
+[[ -f "$OLD_CONF" ]] && VHOST_OK=1
 
-clear 2>/dev/null || true
-info "Переименование сайта Joomla"
-info "  Папка: ${OLD_DIR}"
-info "  Домен: ${OLD_NAME}"
-info
+mark_ok() { printf '  %b[✓]%b %s\n' "$GREEN" "$WHITE" "$*"; }
+mark_bad() { printf '  %b[✗]%b %s\n' "$RED" "$WHITE" "$*"; }
+mark_warn() { printf '  %b[—]%b %s\n' "$YELLOW" "$WHITE" "$*"; }
 
 while true; do
   if [[ -z "$NEW_NAME" ]]; then
@@ -112,20 +110,129 @@ NEW_SSL_CONF="${CONF_DIR}/${NEW_NAME}-ssl.conf"
 NEW_CERT="${CERT_DIR}/${NEW_NAME}.crt"
 NEW_KEY="${KEY_DIR}/${NEW_NAME}.key"
 
-[[ ! -e "$NEW_DIR" && ! -L "$NEW_DIR" ]] || fail "папка ${NEW_DIR} уже существует."
-[[ ! -e "$NEW_CONF" ]] || fail "конфиг ${NEW_CONF} уже существует."
-if [[ -e "$OLD_SSL_CONF" && -e "$NEW_SSL_CONF" ]]; then
-  fail "конфиг ${NEW_SSL_CONF} уже существует."
+FATAL=0
+SSL_OK=0
+[[ -f "$OLD_SSL_CONF" ]] && SSL_OK=1
+
+DIR_FREE=1
+[[ ! -e "$NEW_DIR" && ! -L "$NEW_DIR" ]] || DIR_FREE=0
+CONF_FREE=1
+[[ ! -e "$NEW_CONF" ]] || CONF_FREE=0
+if (( SSL_OK )) && [[ -e "$NEW_SSL_CONF" ]]; then
+  CONF_FREE=0
 fi
 
+# Дополнительные алиасы vhost (кроме основного домена и www)
+ALIASES=""
+if (( VHOST_OK )); then
+  ALIASES="$(awk 'tolower($1) == "serveralias" { $1 = ""; print }' "$OLD_CONF" 2>/dev/null |
+    tr '\n' ' ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+fi
+EXTRA_ALIASES=""
+for al in $ALIASES; do
+  alias_lc="${al,,}"
+  if [[ "$alias_lc" != "$OLD_NAME" && "$alias_lc" != "www.${OLD_NAME}" ]]; then
+    EXTRA_ALIASES+="${al} "
+  fi
+done
+EXTRA_ALIASES="${EXTRA_ALIASES% }"
+
+# Самоподписанный ли сейчас сертификат (эвристика по стандартному пути RISH)
+SSL_SELF_SIGNED=1
+if (( SSL_OK )) && [[ -f "${CERT_DIR}/${OLD_NAME}.crt" ]]; then
+  cert_subject="$(LC_ALL=C openssl x509 -in "${CERT_DIR}/${OLD_NAME}.crt" -noout -subject 2>/dev/null || true)"
+  cert_issuer="$(LC_ALL=C openssl x509 -in "${CERT_DIR}/${OLD_NAME}.crt" -noout -issuer 2>/dev/null || true)"
+  cert_subject="${cert_subject#subject=}"
+  cert_issuer="${cert_issuer#issuer=}"
+  cert_subject="${cert_subject#Subject=}"
+  cert_issuer="${cert_issuer#Issuer=}"
+  if [[ -n "$cert_subject" && -n "$cert_issuer" && "$cert_subject" != "$cert_issuer" ]]; then
+    SSL_SELF_SIGNED=0
+  fi
+fi
+
+clear 2>/dev/null || true
+info "Переименование сайта Joomla"
+info "  Сайт: ${OLD_NAME} → ${NEW_NAME}"
+info "  Папка: ${OLD_DIR} → ${NEW_DIR}"
 info
-info "Будет переименовано:"
-info "  ${OLD_NAME} → ${NEW_NAME}"
-info "  ${OLD_DIR} → ${NEW_DIR}"
-info "  Apache: ${OLD_CONF}${OLD_SSL_CONF:+ и $(basename "$OLD_SSL_CONF")}"
-info "  Будет создан новый самоподписанный сертификат для ${NEW_NAME}"
-info "  База данных и ссылки в контенте не изменяются."
+info "Что будет сделано:"
+info "  • переименована папка сайта"
+if (( SSL_OK )); then
+  info "  • обновлены Apache vhost: ${OLD_NAME}.conf и ${OLD_NAME}-ssl.conf"
+  info "  • создан новый самоподписанный SSL-сертификат для ${NEW_NAME} и прописан в SSL-vhost"
+else
+  info "  • обновлён Apache vhost: ${OLD_NAME}.conf"
+  info "  • SSL-vhost не найден — HTTPS настраиваться не будет"
+fi
+info "  • обновлены пути log_path и tmp_path в configuration.php"
+info "  • очищен кэш Joomla"
+info "  • проверка httpd -t и перезагрузка Apache"
 info
+info "Что должно уже быть:"
+mark_ok "Запуск от root"
+mark_ok "Команды python3, openssl, httpd доступны"
+if [[ -d "$RISH_HOME" ]]; then
+  mark_ok "RISH установлен (${RISH_HOME})"
+else
+  mark_bad "Каталог RISH не найден: ${RISH_HOME}"
+  FATAL=1
+fi
+if (( JOOMLA_OK )); then
+  mark_ok "Joomla: configuration.php найден"
+else
+  mark_bad "Joomla: configuration.php не найден в ${OLD_DIR}"
+  FATAL=1
+fi
+if (( VHOST_OK )); then
+  mark_ok "Apache vhost: ${OLD_CONF}"
+else
+  mark_bad "Apache vhost не найден: ${OLD_CONF}"
+  FATAL=1
+fi
+if (( SSL_OK )); then
+  mark_ok "SSL-vhost: ${OLD_SSL_CONF}"
+  if (( SSL_SELF_SIGNED )); then
+    info "        текущий сертификат самоподписанный — будет создан новый на ${NEW_NAME}"
+  else
+    info "        ${YELLOW}текущий сертификат не самоподписанный.${WHITE} Будет создан новый самоподписанный;"
+    info "        настройки Certbot/Selectel для ${OLD_NAME} автоматически не переносятся."
+  fi
+else
+  mark_warn "SSL-vhost не найден: ${OLD_SSL_CONF}"
+  info "        HTTPS настроен не будет. Если нужен HTTPS — сначала:"
+  info "        F2 → Управление сайтом → SSL-сертификаты → создать сертификат,"
+  info "        затем повторить переименование."
+fi
+if (( DIR_FREE )); then
+  mark_ok "Папка ${NEW_DIR} ещё не существует"
+else
+  mark_bad "Папка ${NEW_DIR} уже существует"
+  FATAL=1
+fi
+if (( CONF_FREE )); then
+  mark_ok "Apache-конфиги для ${NEW_NAME} ещё не существуют"
+else
+  mark_bad "Apache-конфиги для ${NEW_NAME} уже существуют"
+  FATAL=1
+fi
+if [[ -n "$EXTRA_ALIASES" ]]; then
+  mark_warn "В vhost есть дополнительные алиасы: ${EXTRA_ALIASES}"
+  if (( SSL_OK )); then
+    info "        Новый сертификат будет только на ${NEW_NAME} и www.${NEW_NAME};"
+    info "        остальные алиасы в сертификат не войдут."
+  fi
+fi
+info
+info "Не изменяется:"
+info "  • база данных"
+info "  • ссылки в контенте и настройках"
+info "  • hosts/локальный DNS на вашем ПК (обновите вручную после переименования)"
+info
+
+if (( FATAL )); then
+  fail "не выполнены обязательные условия (отмечены ✗). Изменения не вносились."
+fi
 
 if [[ $ASSUME_YES -ne 1 ]]; then
   read -r -p "Переименовать сайт? [y/N] " answer || fail "отменено."
@@ -133,6 +240,16 @@ if [[ $ASSUME_YES -ne 1 ]]; then
     info "Отменено."
     exit 1
   fi
+fi
+
+# Повторная проверка непосредственно перед изменениями
+[[ -d "$OLD_DIR" && ! -L "$OLD_DIR" && -f "${OLD_DIR}/configuration.php" ]] ||
+  fail "сайт ${OLD_NAME} изменился перед запуском. Изменения не вносились."
+[[ -f "$OLD_CONF" ]] || fail "конфиг ${OLD_CONF} изменился перед запуском."
+[[ ! -e "$NEW_DIR" && ! -L "$NEW_DIR" ]] || fail "папка ${NEW_DIR} уже существует."
+[[ ! -e "$NEW_CONF" ]] || fail "конфиг ${NEW_CONF} уже существует."
+if [[ -f "$OLD_SSL_CONF" && -e "$NEW_SSL_CONF" ]]; then
+  fail "конфиг ${NEW_SSL_CONF} уже существует."
 fi
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rish-site-rename.XXXXXX")"
 MOVED=0
