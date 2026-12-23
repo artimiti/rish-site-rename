@@ -37,6 +37,12 @@ fi
 if ! command -v httpd >/dev/null 2>&1; then
   fail "не найден httpd."
 fi
+if ! command -v mariadb >/dev/null 2>&1; then
+  fail "не найден mariadb."
+fi
+if ! command -v mariadb-dump >/dev/null 2>&1; then
+  fail "не найден mariadb-dump."
+fi
 
 WWW_DIR="${1:-}"
 OLD_NAME="${2:-}"
@@ -76,6 +82,61 @@ VHOST_OK=0
 mark_ok() { printf '  %b[✓]%b %s\n' "$GREEN" "$WHITE" "$*"; }
 mark_bad() { printf '  %b[✗]%b %s\n' "$RED" "$WHITE" "$*"; }
 mark_warn() { printf '  %b[—]%b %s\n' "$YELLOW" "$WHITE" "$*"; }
+
+SITE_USER="$(basename -- "$(dirname -- "$WWW_DIR")")"
+DB_NAME_RE='^[A-Za-z0-9_][A-Za-z0-9_.$-]{0,63}$'
+
+db_exists() {
+  [[ -n "$(mariadb --batch --raw --skip-column-names -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='$1';" 2>/dev/null || true)" ]]
+}
+
+revoke_db_grants() {
+  local db="$1" grant_user grant_host
+  local -a revoke_lines=()
+  while IFS=$'\t' read -r grant_user grant_host; do
+    [[ -n "$grant_user" ]] || continue
+    revoke_lines+=("REVOKE ALL PRIVILEGES ON \`${db}\`.* FROM '${grant_user//\'/\'\'}'@'${grant_host//\'/\'\'}';")
+  done < <(mariadb --batch --raw --skip-column-names -e "SELECT user, host FROM mysql.db WHERE Db='${db}';" 2>/dev/null || true)
+  if ((${#revoke_lines[@]} > 0)); then
+    printf '%s\n' "${revoke_lines[@]}" | mariadb >/dev/null 2>&1 || true
+  fi
+}
+
+# Параметры БД из configuration.php Joomla
+DB_CURRENT=""
+DB_USER=""
+DB_HOST=""
+DB_OK=0
+if (( JOOMLA_OK )); then
+  mapfile -t config_db_vals < <(python3 - "${OLD_DIR}/configuration.php" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding='utf-8', errors='surrogateescape').read()
+def value(name):
+    m = re.search(r'(?m)^\s*(?:public\s+|var\s+)?\$' + name + r'\s*=\s*([\'"])([^\'"]*)\1\s*;', text)
+    return m.group(2) if m else ''
+print(value('db'))
+print(value('user'))
+print(value('host'))
+PY
+)
+  DB_CURRENT="${config_db_vals[0]:-}"
+  DB_USER="${config_db_vals[1]:-}"
+  DB_HOST="${config_db_vals[2]:-}"
+  if [[ "$DB_CURRENT" =~ $DB_NAME_RE ]] && db_exists "$DB_CURRENT"; then
+    DB_OK=1
+  fi
+fi
+
+# Путь к основному списку бэкапов RISH
+BACKUP_LIST="$RISH_HOME/backup_list_all"
+if [[ -f "$RISH_HOME/rish_config.sh" ]]; then
+  backupall2=""
+  # shellcheck source=/dev/null
+  source "$RISH_HOME/rish_config.sh" 2>/dev/null || true
+  if [[ -n "${backupall2:-}" ]]; then
+    BACKUP_LIST="$backupall2"
+  fi
+fi
 
 FATAL=0
 SSL_OK=0
@@ -118,6 +179,12 @@ info "  Папка: ${OLD_DIR}"
 info
 info "Что будет сделано:"
 info "  • папка сайта будет переименована под новое имя/домен"
+if [[ -n "$DB_CURRENT" ]]; then
+  info "  • база данных ${DB_CURRENT} будет переименована под новое имя сайта"
+  info "    (данные сохраняются; обновятся права и \$db в configuration.php)"
+else
+  info "  • база данных будет переименована под новое имя сайта"
+fi
 if (( SSL_OK )); then
   info "  • обновлены Apache vhost: ${OLD_NAME}.conf и ${OLD_NAME}-ssl.conf"
   info "  • создан новый самоподписанный SSL-сертификат на новое имя и прописан в SSL-vhost"
@@ -139,6 +206,12 @@ else
 fi
 if (( JOOMLA_OK )); then
   mark_ok "Joomla: configuration.php найден"
+  if (( DB_OK )); then
+    mark_ok "БД Joomla: ${DB_CURRENT} найдена в MariaDB"
+  else
+    mark_bad "БД Joomla не найдена в MariaDB или не читается из configuration.php: ${DB_CURRENT:-не указана}"
+    FATAL=1
+  fi
 else
   mark_bad "Joomla: configuration.php не найден в ${OLD_DIR}"
   FATAL=1
@@ -173,7 +246,7 @@ if [[ -n "$EXTRA_ALIASES" ]]; then
 fi
 info
 info "Не изменяется:"
-info "  • база данных"
+info "  • данные сайта и БД (у БД меняется только имя)"
 info "  • ссылки в контенте и настройках"
 info "  • hosts/локальный DNS на вашем ПК (обновите вручную после переименования)"
 info
@@ -227,6 +300,23 @@ if (( SSL_OK )) && [[ -e "$NEW_SSL_CONF" ]]; then
   CONF_FREE=0
 fi
 
+DB_NAME_VALID=0
+[[ "$NEW_NAME" =~ $DB_NAME_RE ]] && DB_NAME_VALID=1
+DB_NEEDS_RENAME=1
+[[ "$DB_CURRENT" == "$NEW_NAME" ]] && DB_NEEDS_RENAME=0
+DB_TARGET_EXISTS=0
+if (( DB_OK && DB_NAME_VALID && DB_NEEDS_RENAME )); then
+  if db_exists "$NEW_NAME"; then
+    DB_TARGET_EXISTS=1
+  fi
+fi
+BACKUP_ROW_FOUND=0
+if [[ -f "$BACKUP_LIST" && -n "$SITE_USER" ]]; then
+  if awk -F';' -v u="$SITE_USER" -v s="$OLD_NAME" '$1 == u && $2 == s && $3 == "site" { found = 1 } END { exit !found }' "$BACKUP_LIST" 2>/dev/null; then
+    BACKUP_ROW_FOUND=1
+  fi
+fi
+
 # Дополнительные алиасы vhost (кроме основного домена и www)
 ALIASES=""
 if (( VHOST_OK )); then
@@ -274,6 +364,25 @@ else
   mark_bad "Apache-конфиги для ${NEW_NAME} уже существуют"
   FATAL=1
 fi
+if (( DB_NAME_VALID )); then
+  mark_ok "Имя БД ${NEW_NAME} допустимо"
+else
+  mark_bad "Имя БД ${NEW_NAME} недопустимо (до 64 символов: буквы, цифры, _ . - \$)"
+  FATAL=1
+fi
+if (( DB_NEEDS_RENAME )); then
+  if (( DB_TARGET_EXISTS )); then
+    mark_bad "БД ${NEW_NAME} уже существует в MariaDB"
+    FATAL=1
+  else
+    mark_ok "БД ${NEW_NAME} ещё не существует в MariaDB"
+  fi
+else
+  mark_ok "БД уже называется ${NEW_NAME} — переименование БД не требуется"
+fi
+if (( BACKUP_ROW_FOUND )); then
+  mark_ok "Список бэкапов: запись ${SITE_USER};${OLD_NAME} будет обновлена на ${NEW_NAME}"
+fi
 if [[ -n "$EXTRA_ALIASES" ]]; then
   mark_warn "В vhost есть дополнительные алиасы: ${EXTRA_ALIASES}"
   if (( SSL_OK )); then
@@ -304,6 +413,14 @@ fi
 if [[ -f "$OLD_SSL_CONF" && -e "$NEW_SSL_CONF" ]]; then
   fail "конфиг ${NEW_SSL_CONF} уже существует."
 fi
+if (( JOOMLA_OK && DB_OK )); then
+  db_exists "$DB_CURRENT" || fail "БД ${DB_CURRENT} изменилась перед запуском. Изменения не вносились."
+fi
+if (( DB_NEEDS_RENAME && DB_NAME_VALID )); then
+  if db_exists "$NEW_NAME"; then
+    fail "БД ${NEW_NAME} уже существует. Изменения не вносились."
+  fi
+fi
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rish-site-rename.XXXXXX")"
 MOVED=0
 CONF_DONE=0
@@ -311,6 +428,9 @@ SSL_CONF_DONE=0
 CERT_DONE=0
 TARGET_CERT_BACKED=0
 CONFIG_BACKED=0
+DB_CREATED=0
+DB_OLD_DROPPED=0
+BACKUP_LIST_BACKED=0
 BACKUP_OLD_CONF=""
 BACKUP_OLD_SSL_CONF=""
 BACKUP_CONFIG=""
@@ -352,6 +472,13 @@ rollback() {
       fi
     fi
   fi
+  if (( BACKUP_LIST_BACKED )) && [[ -f "$WORK_DIR/backup_list" ]]; then
+    cp -p -- "$WORK_DIR/backup_list" "$BACKUP_LIST" 2>/dev/null || true
+  fi
+  if (( DB_CREATED )) && (( ! DB_OLD_DROPPED )); then
+    mariadb -e "DROP DATABASE IF EXISTS \`${NEW_NAME}\`;" >/dev/null 2>&1 || true
+    revoke_db_grants "$NEW_NAME" || true
+  fi
   if (( MOVED )) && [[ -d "$NEW_DIR" && ! -e "$OLD_DIR" ]]; then
     mv -- "$NEW_DIR" "$OLD_DIR" || true
   fi
@@ -373,23 +500,116 @@ if [[ -f "$OLD_SSL_CONF" ]]; then
 fi
 cp -p -- "${OLD_DIR}/configuration.php" "$WORK_DIR/configuration.php"
 BACKUP_CONFIG="$WORK_DIR/configuration.php"
+if [[ -f "$BACKUP_LIST" ]]; then
+  cp -p -- "$BACKUP_LIST" "$WORK_DIR/backup_list"
+  BACKUP_LIST_BACKED=1
+fi
 
 # 1. Переименовать каталог сайта
 mv -- "$OLD_DIR" "$NEW_DIR"
 MOVED=1
 
-# 2. configuration.php: обновить пути к log_path/tmp_path
+# 2. Переименовать БД (имя БД = имя сайта по соглашению RISH)
+if (( DB_NEEDS_RENAME )); then
+  db_charset="$(mariadb --batch --raw --skip-column-names -e "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='${DB_CURRENT}';" 2>/dev/null || true)"
+  db_collation="$(mariadb --batch --raw --skip-column-names -e "SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='${DB_CURRENT}';" 2>/dev/null || true)"
+  [[ "$db_charset" =~ ^[A-Za-z0-9_]+$ ]] || db_charset="utf8mb4"
+  [[ "$db_collation" =~ ^[A-Za-z0-9_]+$ ]] || db_collation="utf8mb4_unicode_ci"
+  if ! mariadb -e "CREATE DATABASE \`${NEW_NAME}\` CHARACTER SET ${db_charset} COLLATE ${db_collation};"; then
+    rollback
+    trap - ERR
+    fail "не удалось создать БД ${NEW_NAME}."
+  fi
+  DB_CREATED=1
+  old_tables="$(mariadb --batch --raw --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_CURRENT}';" 2>/dev/null || true)"
+  if ! mariadb-dump --single-transaction --quick --routines --triggers --events --default-character-set=utf8mb4 "$DB_CURRENT" | mariadb "$NEW_NAME"; then
+    rollback
+    trap - ERR
+    fail "не удалось перенести данные из БД ${DB_CURRENT} в ${NEW_NAME}."
+  fi
+  new_tables="$(mariadb --batch --raw --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${NEW_NAME}';" 2>/dev/null || true)"
+  if [[ -z "$old_tables" || "$old_tables" == "0" || "$old_tables" != "$new_tables" ]]; then
+    rollback
+    trap - ERR
+    fail "количество таблиц после переноса БД не совпало (${old_tables:-?} → ${new_tables:-?})."
+  fi
+  : > "$WORK_DIR/grants.sql"
+  while IFS=$'\t' read -r grant_user grant_host; do
+    [[ -n "$grant_user" ]] || continue
+    printf "GRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'%s';\n" \
+      "$NEW_NAME" "${grant_user//\'/\'\'}" "${grant_host//\'/\'\'}" >> "$WORK_DIR/grants.sql"
+  done < <(mariadb --batch --raw --skip-column-names -e "SELECT user, host FROM mysql.db WHERE Db='${DB_CURRENT}';" 2>/dev/null || true)
+  if [[ ! -s "$WORK_DIR/grants.sql" ]]; then
+    if [[ "$DB_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+      printf "GRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'localhost';\n" "$NEW_NAME" "$DB_USER" > "$WORK_DIR/grants.sql"
+    else
+      rollback
+      trap - ERR
+      fail "не найдены пользователи БД для выдачи прав на ${NEW_NAME}."
+    fi
+  fi
+  echo "FLUSH PRIVILEGES;" >> "$WORK_DIR/grants.sql"
+  if ! mariadb < "$WORK_DIR/grants.sql"; then
+    rollback
+    trap - ERR
+    fail "не удалось выдать права на БД ${NEW_NAME}."
+  fi
+fi
+
+# 3. configuration.php: обновить пути к log_path/tmp_path и имя БД
 CONFIG_BACKED=1
-python3 - "$NEW_DIR/configuration.php" "$OLD_DIR" "$NEW_DIR" <<'PY'
-import sys
-path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
+python3 - "$NEW_DIR/configuration.php" "$OLD_DIR" "$NEW_DIR" "$NEW_NAME" <<'PY'
+import re, sys
+path, old, new, new_db = sys.argv[1:5]
 with open(path, 'r', encoding='utf-8', errors='surrogateescape') as f:
     data = f.read()
-updated = data.replace(old, new)
-if updated != data:
-    with open(path, 'w', encoding='utf-8', errors='surrogateescape') as f:
-        f.write(updated)
+data = data.replace(old, new)
+data, count = re.subn(
+    r"(?m)^(\s*(?:public\s+|var\s+)?\$db\s*=\s*)(['\"])[^'\"]*\2(\s*;)",
+    lambda m: m.group(1) + m.group(2) + new_db + m.group(2) + m.group(3),
+    data,
+    count=1,
+)
+if count != 1:
+    raise SystemExit("не найдено поле $db в configuration.php")
+with open(path, 'w', encoding='utf-8', errors='surrogateescape') as f:
+    f.write(data)
 PY
+
+# 4. Обновить запись сайта в списке бэкапов RISH (если есть)
+if (( BACKUP_ROW_FOUND )); then
+  if ! python3 - "$BACKUP_LIST" "$SITE_USER" "$OLD_NAME" "$NEW_NAME" "$NEW_NAME" <<'PY'
+import sys
+path, user, old_site, new_site, new_db = sys.argv[1:6]
+with open(path, 'r', encoding='utf-8', errors='surrogateescape') as f:
+    lines = f.readlines()
+out = []
+changed = False
+for line in lines:
+    eol = '\n' if line.endswith('\n') else ''
+    body = line[:-1] if eol else line
+    if body.startswith('#') or ';' not in body:
+        out.append(line)
+        continue
+    parts = body.split(';')
+    if len(parts) >= 4 and parts[0] == user and parts[1] == old_site and parts[2] == 'site':
+        parts[1] = new_site
+        parts[3] = new_db
+        out.append(';'.join(parts) + eol)
+        changed = True
+    else:
+        out.append(line)
+if not changed:
+    raise SystemExit("запись для обновления не найдена")
+with open(path, 'w', encoding='utf-8', errors='surrogateescape') as f:
+    f.writelines(out)
+PY
+  then
+    rollback
+    trap - ERR
+    fail "не удалось обновить список бэкапов ${BACKUP_LIST}."
+  fi
+fi
 
 # 3. Сгенерировать новый сертификат (если у сайта есть SSL-vhost)
 if [[ -f "$OLD_SSL_CONF" ]]; then
@@ -472,6 +692,17 @@ if ! systemctl reload httpd; then
   fail "не удалось перезагрузить Apache. Изменения отменены."
 fi
 
+# 8. Удалить старую БД после успешного переключения
+if (( DB_NEEDS_RENAME && DB_CREATED )); then
+  if ! mariadb -e "DROP DATABASE IF EXISTS \`${DB_CURRENT}\`;"; then
+    rollback
+    trap - ERR
+    fail "не удалось удалить старую БД ${DB_CURRENT}. Изменения отменены."
+  fi
+  DB_OLD_DROPPED=1
+  revoke_db_grants "$DB_CURRENT" || true
+fi
+
 trap - ERR
 rm -rf -- "$WORK_DIR"
 trap - EXIT
@@ -480,7 +711,12 @@ info
 info "${GREEN}Готово.${WHITE} Сайт переименован:"
 info "  ${YELLOW}${OLD_NAME}${WHITE} → ${GREEN}${NEW_NAME}${WHITE}"
 info "  Папка: ${NEW_DIR}"
+if (( DB_NEEDS_RENAME )); then
+  info "  БД: ${YELLOW}${DB_CURRENT}${WHITE} → ${GREEN}${NEW_NAME}${WHITE}"
+else
+  info "  БД: ${NEW_NAME} (без изменений)"
+fi
 info "  URL: https://${NEW_NAME}/"
 info
-info "База данных не переименовывалась, ссылки в контенте не изменялись."
+info "Ссылки в контенте не изменялись."
 info "Не забудьте обновить соответствие домена ${NEW_NAME} на своём ПК (hosts/локальный DNS)."
