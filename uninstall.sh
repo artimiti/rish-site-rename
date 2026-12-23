@@ -7,7 +7,7 @@ RISH_HOME="/root/rish"
 SCRIPTS_DIR="$RISH_HOME/scripts"
 SITE_MANAGER="$SCRIPTS_DIR/site_manager.sh"
 RENAME_SCRIPT="$SCRIPTS_DIR/site_rename.sh"
-UNINSTALL_SCRIPT="$SCRIPTS_DIR/uninstall.sh"
+UNINSTALL_SCRIPT="$SCRIPTS_DIR/uninstall_site_rename.sh"
 BACKUP_FILE="${SITE_MANAGER}.rish-site-rename.bak"
 
 die() { printf 'Удаление прервано: %s\n' "$*" >&2; exit 1; }

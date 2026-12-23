@@ -9,7 +9,7 @@ RISH_HOME="/root/rish"
 SCRIPTS_DIR="$RISH_HOME/scripts"
 SITE_MANAGER="$SCRIPTS_DIR/site_manager.sh"
 RENAME_SCRIPT="$SCRIPTS_DIR/site_rename.sh"
-UNINSTALL_SCRIPT="$SCRIPTS_DIR/uninstall.sh"
+UNINSTALL_SCRIPT="$SCRIPTS_DIR/uninstall_site_rename.sh"
 BACKUP_FILE="${SITE_MANAGER}.rish-site-rename.bak"
 
 die() { printf 'Установка прервана: %s\n' "$*" >&2; exit 1; }
@@ -25,6 +25,11 @@ command -v openssl >/dev/null 2>&1 || printf 'Предупреждение: open
 install -m 700 -- "$SRC_DIR/site_rename.sh" "$RENAME_SCRIPT"
 if [[ -f "$SRC_DIR/uninstall.sh" ]]; then
   install -m 700 -- "$SRC_DIR/uninstall.sh" "$UNINSTALL_SCRIPT"
+fi
+# Удалить устаревший общий uninstall.sh предыдущих версий мода (только свой).
+if [[ -f "$SCRIPTS_DIR/uninstall.sh" ]] &&
+  grep -q 'Удаление мода «Переименовать сайт» для RISH' "$SCRIPTS_DIR/uninstall.sh"; then
+  rm -f -- "$SCRIPTS_DIR/uninstall.sh"
 fi
 
 # 2. Резервная копия site_manager.sh (один раз, не перезаписывается)
@@ -115,5 +120,5 @@ printf 'Готово.\n'
 printf 'Мод установлен: /root/rish/scripts/site_rename.sh\n'
 printf 'Пункт «Переименовать сайт» добавлен в F2 → «Управление сайтом» (перед «Назад»).\n'
 printf 'Поддерживаются только сайты Joomla (каталог с configuration.php).\n'
-printf 'Удаление: bash /root/rish/scripts/uninstall.sh\n'
+printf 'Удаление: bash /root/rish/scripts/uninstall_site_rename.sh\n'
 printf 'Резервная копия site_manager.sh: %s\n' "$BACKUP_FILE"
