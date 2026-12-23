@@ -48,7 +48,8 @@ rm -f -- "$RENAME_SCRIPT"
 
 printf 'Мод удалён, пункт «Переименовать сайт» убран из меню.\n'
 if [[ -f "$BACKUP_FILE" ]]; then
-  printf 'Резервная копия site_manager.sh осталась: %s\n' "$BACKUP_FILE"
+  rm -f -- "$BACKUP_FILE"
+  printf 'Резервная копия удалена: %s\n' "$BACKUP_FILE"
 fi
 
 # Скрипт удаления удаляет и сам себя — последним действием.

@@ -1,6 +1,6 @@
 # RISH Site Rename
 
-Версия 1.0.4
+Версия 1.0.5
 
 Мод для [RISH](https://github.com/Delo-Design/rish) 2.x: переименование сайта **Joomla** прямо из меню управления сайтом.
 
@@ -67,7 +67,7 @@
 
 ```
 workdir=$(mktemp -d) &&
-curl -fsSL https://github.com/artimiti/rish-site-rename/archive/refs/tags/v1.0.4.tar.gz -o "$workdir/rsr.tar.gz" &&
+curl -fsSL https://github.com/artimiti/rish-site-rename/archive/refs/tags/v1.0.5.tar.gz -o "$workdir/rsr.tar.gz" &&
 tar -xzf "$workdir/rsr.tar.gz" --strip-components=1 -C "$workdir" &&
 bash "$workdir/install.sh"
 ```
@@ -77,7 +77,7 @@ bash "$workdir/install.sh"
 ### B. Через Git
 
 ```
-git clone --depth 1 --branch v1.0.4 https://github.com/artimiti/rish-site-rename.git
+git clone --depth 1 --branch v1.0.5 https://github.com/artimiti/rish-site-rename.git
 cd rish-site-rename
 bash install.sh
 ```
@@ -119,7 +119,7 @@ bash /root/rish/scripts/site_rename.sh /var/www/art/www example.test example-new
 bash /root/rish/scripts/uninstall_site_rename.sh
 ```
 
-Скрипт убирает блоки мода из `site_manager.sh`, удаляет `site_rename.sh` и сам себя. Резервная копия `site_manager.sh.rish-site-rename.bak` остаётся.
+Скрипт убирает блоки мода из `site_manager.sh`, удаляет `site_rename.sh`, резервную копию `site_manager.sh.rish-site-rename.bak` и сам себя.
 
 ## Лицензия
 
