@@ -131,7 +131,6 @@ info "  • проверка httpd -t и перезагрузка Apache"
 info
 info "Что должно уже быть:"
 mark_ok "Запуск от root"
-mark_ok "Команды python3, openssl, httpd доступны"
 if [[ -d "$RISH_HOME" ]]; then
   mark_ok "RISH установлен (${RISH_HOME})"
 else

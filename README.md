@@ -1,6 +1,6 @@
 # RISH Site Rename
 
-Версия 1.0.2
+Версия 1.0.3
 
 Мод для [RISH](https://github.com/Delo-Design/rish) 2.x: переименование сайта **Joomla** прямо из меню управления сайтом.
 
@@ -54,7 +54,7 @@
 
 Скрипт показывает вводный экран **до запроса нового имени**, затем проверяет введённое имя и просит подтверждение:
 
-- **Вводный экран до ввода имени** — что будет сделано; что уже должно быть (статусы `[✓]`/`[✗]`/`[—]`: root, `python3`/`openssl`/`httpd`, RISH, `configuration.php`, vhost Apache, SSL-vhost; при отсутствии SSL — подсказка `F2 → Управление сайтом → SSL-сертификаты → «Создать самоподписанный сертификат для всех алиасов»`); дополнительные алиасы; что не изменяется (БД, ссылки, `hosts`/DNS).
+- **Вводный экран до ввода имени** — что будет сделано; что уже должно быть (статусы `[✓]`/`[✗]`/`[—]`: root, RISH, `configuration.php`, vhost Apache, SSL-vhost; при отсутствии SSL — подсказка `F2 → Управление сайтом → SSL-сертификаты → «Создать самоподписанный сертификат для всех алиасов»`); дополнительные алиасы; что не изменяется (БД, ссылки, `hosts`/DNS).
 - **После ввода нового имени** — короткая проверка, что папка и Apache-конфиги для нового имени свободны, и подтверждение `Переименовать old → new? [y/N]`.
 
 Если на вводном экране не выполнено обязательное условие (нет `configuration.php`, vhost или RISH), скрипт завершается сразу, не спрашивая имя. Если SSL-vhost отсутствует — выводит предупреждение и после подтверждения продолжает только с HTTP.
@@ -67,7 +67,7 @@
 
 ```
 workdir=$(mktemp -d) &&
-curl -fsSL https://github.com/artimiti/rish-site-rename/archive/refs/tags/v1.0.2.tar.gz -o "$workdir/rsr.tar.gz" &&
+curl -fsSL https://github.com/artimiti/rish-site-rename/archive/refs/tags/v1.0.3.tar.gz -o "$workdir/rsr.tar.gz" &&
 tar -xzf "$workdir/rsr.tar.gz" --strip-components=1 -C "$workdir" &&
 bash "$workdir/install.sh"
 ```
@@ -77,7 +77,7 @@ bash "$workdir/install.sh"
 ### B. Через Git
 
 ```
-git clone --depth 1 --branch v1.0.2 https://github.com/artimiti/rish-site-rename.git
+git clone --depth 1 --branch v1.0.3 https://github.com/artimiti/rish-site-rename.git
 cd rish-site-rename
 bash install.sh
 ```
